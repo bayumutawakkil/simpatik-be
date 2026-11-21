@@ -1,0 +1,110 @@
+import { createRouter, ok, fail, sendError } from "../lib/response";
+import { prisma } from "../config/prisma";
+import { authMiddleware } from "../middleware/auth";
+import { requireRole } from "../middleware/roles";
+import { guruForUser, isGuruOwnerOfSiswa } from "../middleware/scope";
+
+export const siswaRouter = createRouter();
+
+siswaRouter.get("/", authMiddleware, async (req: any, res) => {
+  const page = Number(req.query.page || 1);
+  const limit = Number(req.query.limit || 20);
+  const search = String(req.query.search || req.query.q || "");
+  const kelasId = req.query.kelasId ? String(req.query.kelasId) : undefined;
+  const where: any = { deletedAt: null };
+  if (search) where.OR = [{ nama: { contains: search } }, { nis: { contains: search } }];
+  if (kelasId) where.kelasId = kelasId;
+
+  // guru scoping
+  if (req.user.role === "GURU") {
+    const g = await guruForUser(req.user.id);
+    if (!g) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan untuk akun ini");
+    const pens = await prisma.penugasanGuru.findMany({ where: { guruId: g.id } });
+    const kelasIds = [...new Set(pens.map((p) => p.kelasId).filter((id): id is string => id !== null))];
+    if (kelasId) {
+      if (!kelasIds.includes(kelasId)) {
+        return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke kelas ini");
+      }
+      where.kelasId = kelasId;
+    } else {
+      where.kelasId = { in: kelasIds };
+    }
+  }
+
+  const [total, data] = await Promise.all([
+    prisma.siswa.count({ where }),
+    prisma.siswa.findMany({ where, skip: (page - 1) * limit, take: limit, include: { kelas: true } }),
+  ]);
+  ok(res, data, undefined, { page, limit, total, totalPages: Math.ceil(total / limit) });
+});
+
+siswaRouter.get("/search", authMiddleware, async (req: any, res) => {
+  const q = String(req.query.q || "");
+  const where: any = { deletedAt: null, OR: [{ nama: { contains: q } }, { nis: { contains: q } }] };
+  ok(res, await prisma.siswa.findMany({ where, take: 20 }));
+});
+
+siswaRouter.get("/:id", authMiddleware, async (req: any, res) => {
+  const s = await prisma.siswa.findUnique({ where: { id: String(req.params.id) }, include: { kelas: true } });
+  if (!s || s.deletedAt) return fail(res, 404, "NOT_FOUND", "Siswa tidak ditemukan");
+  if (req.user.role === "GURU") {
+    const g = await guruForUser(req.user.id);
+    if (!g) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    const allowed = await isGuruOwnerOfSiswa(g.id, s.id);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Bukan tanggung jawab Anda");
+  }
+  ok(res, s);
+});
+
+siswaRouter.post("/", authMiddleware, requireRole("ADMIN"), async (req, res) => {
+  const { nis, nama, jenisKelamin, tanggalLahir, alamat, namaOrangTua, noTelepon, kelasId } = req.body || {};
+  try {
+    const s = await prisma.siswa.create({
+      data: {
+        nis,
+        nama,
+        jenisKelamin: jenisKelamin || "LAKI_LAKI",
+        tanggalLahir: new Date(tanggalLahir),
+        alamat,
+        namaOrangTua,
+        noTelepon,
+        kelasId: kelasId ? String(kelasId) : null,
+      },
+    });
+    ok(res, s, "Created");
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+siswaRouter.put("/:id", authMiddleware, requireRole("ADMIN"), async (req, res) => {
+  const id = String(req.params.id);
+  const { nis, nama, jenisKelamin, tanggalLahir, alamat, namaOrangTua, noTelepon, kelasId } = req.body || {};
+  try {
+    const s = await prisma.siswa.update({
+      where: { id },
+      data: {
+        nis,
+        nama,
+        jenisKelamin,
+        tanggalLahir: tanggalLahir ? new Date(tanggalLahir) : undefined,
+        alamat,
+        namaOrangTua,
+        noTelepon,
+        kelasId: kelasId !== undefined ? (kelasId ? String(kelasId) : null) : undefined,
+      },
+    });
+    ok(res, s);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+siswaRouter.delete("/:id", authMiddleware, requireRole("ADMIN"), async (req, res) => {
+  try {
+    await prisma.siswa.update({ where: { id: String(req.params.id) }, data: { deletedAt: new Date() } });
+    ok(res, null);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
