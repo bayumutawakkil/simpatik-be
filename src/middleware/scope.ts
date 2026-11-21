@@ -56,9 +56,19 @@ export async function applyGuruSiswaScope(user: { id: string; role: string }, wh
   return { ok: true as const };
 }
 
-export async function guruCanAccessSiswa(user: { id: string; role: string }, siswaId: string) {
-  if (user.role !== "GURU") return true;
+export async function guruCanAccessSiswa(user: { id: string; role: string }, siswaId: string): Promise<boolean> {
+  if (user.role === "ADMIN" || user.role === "KEPSEK") return true;
+  if (user.role !== "GURU") return false;
   const g = await guruForUser(user.id);
   if (!g) return false;
   return isGuruOwnerOfSiswa(g.id, siswaId);
+}
+
+export async function guruCanAccessKelas(user: { id: string; role: string }, kelasId: string): Promise<boolean> {
+  if (user.role === "ADMIN" || user.role === "KEPSEK") return true;
+  if (user.role !== "GURU") return false;
+  const scope = await guruClassScope(user.id);
+  if (!scope) return false;
+  if (scope.kelasIds === "all") return true;
+  return scope.kelasIds.includes(kelasId);
 }

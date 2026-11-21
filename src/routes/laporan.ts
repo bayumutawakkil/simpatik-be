@@ -2,6 +2,7 @@ import { createRouter, ok, fail } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
+import { guruClassScope, guruCanAccessSiswa, guruCanAccessKelas } from "../middleware/scope";
 
 export const laporanRouter = createRouter();
 
@@ -17,16 +18,33 @@ laporanRouter.get("/siswa", authMiddleware, requireRole("ADMIN", "KEPSEK"), asyn
   ok(res, data);
 });
 
-laporanRouter.get("/nilai", authMiddleware, async (req, res) => {
+laporanRouter.get("/nilai", authMiddleware, async (req: any, res) => {
   const format = String(req.query.format || "json");
   const kelasId = req.query.kelasId ? String(req.query.kelasId) : undefined;
   const periode = req.query.periode ? String(req.query.periode) : undefined;
 
-  // Multi-mapel / crosstab matriks bila kelasId atau periode disertakan, atau untuk kebutuhan format ringkasan
-  if (kelasId || periode || req.query.mode === "matrix") {
-    const whereSiswa: any = { deletedAt: null };
-    if (kelasId) whereSiswa.kelasId = kelasId;
+  const whereSiswa: any = { deletedAt: null };
 
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+
+    if (kelasId) {
+      if (scope.kelasIds !== "all" && !scope.kelasIds.includes(kelasId)) {
+        return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke kelas ini");
+      }
+      whereSiswa.kelasId = kelasId;
+    } else {
+      if (scope.kelasIds !== "all") {
+        whereSiswa.kelasId = { in: scope.kelasIds };
+      }
+    }
+  } else if (kelasId) {
+    whereSiswa.kelasId = kelasId;
+  }
+
+  // Multi-mapel / crosstab matriks bila kelasId atau periode disertakan, atau untuk format matriks
+  if (kelasId || periode || req.query.mode === "matrix") {
     const [daftarSiswa, daftarMapel] = await Promise.all([
       prisma.siswa.findMany({
         where: whereSiswa,
@@ -45,14 +63,12 @@ laporanRouter.get("/nilai", authMiddleware, async (req, res) => {
       }),
     ]);
 
-    // Format matriks per siswa
     const matrix = daftarSiswa.map((s) => {
       const nilaiMapel: Record<string, number> = {};
       let total = 0;
       let count = 0;
       let allPass = true;
 
-      // Group nilai siswa per mapel (ambil rata-rata jika ada lebih dari 1 pertemuan)
       const groupedByMapel: Record<string, number[]> = {};
       for (const n of s.nilai) {
         if (!groupedByMapel[n.mapel.kode]) {
@@ -115,7 +131,15 @@ laporanRouter.get("/nilai", authMiddleware, async (req, res) => {
   }
 
   // Fallback standar bila tanpa filter
-  const data = await prisma.nilai.findMany({ include: { siswa: { include: { kelas: true } }, mapel: true } });
+  const whereNilai: any = {};
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (scope && scope.kelasIds !== "all") {
+      whereNilai.siswa = { kelasId: { in: scope.kelasIds }, deletedAt: null };
+    }
+  }
+
+  const data = await prisma.nilai.findMany({ where: whereNilai, include: { siswa: { include: { kelas: true } }, mapel: true } });
   if (format === "csv") {
     const csv = [
       "Siswa,NIS,Kelas,Mapel,KKM,Nilai,Periode,Status",
@@ -133,9 +157,19 @@ laporanRouter.get("/nilai", authMiddleware, async (req, res) => {
   ok(res, data);
 });
 
-laporanRouter.get("/kehadiran", authMiddleware, async (req, res) => {
+laporanRouter.get("/kehadiran", authMiddleware, async (req: any, res) => {
   const format = String(req.query.format || "json");
-  const data = await prisma.kehadiran.findMany({ include: { siswa: true, mapel: true } });
+  const where: any = {};
+
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    if (scope.kelasIds !== "all") {
+      where.siswa = { kelasId: { in: scope.kelasIds }, deletedAt: null };
+    }
+  }
+
+  const data = await prisma.kehadiran.findMany({ where, include: { siswa: true, mapel: true } });
   if (format === "csv") {
     const csv = ["Siswa,Mapel,Tanggal,Status", ...data.map((k) => `${k.siswa.nama},${k.mapel.nama},${k.tanggal.toISOString()},${k.status}`)].join("\n");
     res.setHeader("Content-Disposition", `attachment; filename="laporan-kehadiran-${Date.now()}.csv"`);
@@ -145,9 +179,19 @@ laporanRouter.get("/kehadiran", authMiddleware, async (req, res) => {
   ok(res, data);
 });
 
-laporanRouter.get("/prestasi", authMiddleware, async (req, res) => {
+laporanRouter.get("/prestasi", authMiddleware, async (req: any, res) => {
   const format = String(req.query.format || "json");
-  const data = await prisma.prestasi.findMany({ include: { siswa: true } });
+  const where: any = {};
+
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    if (scope.kelasIds !== "all") {
+      where.siswa = { kelasId: { in: scope.kelasIds }, deletedAt: null };
+    }
+  }
+
+  const data = await prisma.prestasi.findMany({ where, include: { siswa: true } });
   if (format === "csv") {
     const csv = ["Siswa,Judul,Bidang,Tingkat,Status", ...data.map((p) => `${p.siswa.nama},${p.judul},${p.bidang},${p.tingkat},${p.statusVerifikasi}`)].join("\n");
     res.setHeader("Content-Disposition", `attachment; filename="laporan-prestasi-${Date.now()}.csv"`);
@@ -158,9 +202,14 @@ laporanRouter.get("/prestasi", authMiddleware, async (req, res) => {
 });
 
 // Generator PDF Rapor
-laporanRouter.get("/pdf/rapor/:siswaId", authMiddleware, async (req, res) => {
+laporanRouter.get("/pdf/rapor/:siswaId", authMiddleware, async (req: any, res) => {
   const siswaId = String(req.params.siswaId);
   const periode = req.query.periode ? String(req.query.periode) : undefined;
+
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessSiswa(req.user, siswaId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke rapor siswa ini");
+  }
 
   const siswa = await prisma.siswa.findUnique({
     where: { id: siswaId },

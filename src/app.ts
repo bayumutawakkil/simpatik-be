@@ -28,6 +28,7 @@ import { pengaturanRouter } from "./routes/pengaturan";
 export const app = express();
 app.use(helmet());
 
+const isProduction = process.env.NODE_ENV === "production";
 const allowedOrigins =
   env.CORS_ORIGIN === "*"
     ? true
@@ -36,11 +37,21 @@ const allowedOrigins =
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins === true || (Array.isArray(allowedOrigins) && allowedOrigins.includes(origin))) {
-        callback(null, true);
-      } else {
-        callback(null, true);
+      // Izinkan permintaan tanpa origin (curl, server-to-server, atau mobile apps)
+      if (!origin) return callback(null, true);
+
+      if (allowedOrigins === true) {
+        if (isProduction) {
+          return callback(new Error("CORS origin * tidak diizinkan di production"));
+        }
+        return callback(null, true);
       }
+
+      if (Array.isArray(allowedOrigins) && allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(new Error("Origin tidak diizinkan oleh kebijakan CORS"));
     },
     credentials: true,
   })
@@ -68,6 +79,9 @@ app.use("/api/pengaturan", pengaturanRouter);
 
 // Global error handler
 app.use((err: any, _req: any, res: any, _next: any) => {
+  if (err.message && err.message.includes("CORS")) {
+    return fail(res, 403, "CORS_ERROR", err.message);
+  }
   console.error("Unhandled Error:", err);
   sendError(res, err);
 });

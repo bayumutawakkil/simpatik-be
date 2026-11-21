@@ -1,12 +1,12 @@
 import path from "path";
-import fs from "fs";
 import multer from "multer";
 import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { env } from "../config/env";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
-import { guruForUser } from "../middleware/scope";
+import { guruForUser, guruClassScope, guruCanAccessSiswa } from "../middleware/scope";
+import { getStorageService } from "../services/storage.service";
 
 export const prestasiRouter = createRouter();
 
@@ -17,14 +17,30 @@ prestasiRouter.get("/kategori", authMiddleware, (_req, res) => {
   });
 });
 
-prestasiRouter.get("/", authMiddleware, async (req, res) => {
+prestasiRouter.get("/", authMiddleware, async (req: any, res) => {
   const where: any = {};
-  if (req.query.siswaId) where.siswaId = String(req.query.siswaId);
+  const siswaId = req.query.siswaId ? String(req.query.siswaId) : undefined;
   if (req.query.bidang) where.bidang = String(req.query.bidang);
   if (req.query.tingkat) where.tingkat = req.query.tingkat as any;
   if (req.query.status) where.statusVerifikasi = req.query.status as any;
   const page = Number(req.query.page || 1);
   const limit = Number(req.query.limit || 20);
+
+  if (req.user.role === "GURU") {
+    if (siswaId) {
+      const allowed = await guruCanAccessSiswa(req.user, siswaId);
+      if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke prestasi siswa ini");
+      where.siswaId = siswaId;
+    } else {
+      const scope = await guruClassScope(req.user.id);
+      if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+      if (scope.kelasIds !== "all") {
+        where.siswa = { kelasId: { in: scope.kelasIds }, deletedAt: null };
+      }
+    }
+  } else if (siswaId) {
+    where.siswaId = siswaId;
+  }
 
   const [total, data] = await Promise.all([
     prisma.prestasi.count({ where }),
@@ -33,9 +49,15 @@ prestasiRouter.get("/", authMiddleware, async (req, res) => {
   ok(res, data, undefined, { page, limit, total, totalPages: Math.ceil(total / limit) });
 });
 
-prestasiRouter.get("/:id", authMiddleware, async (req, res) => {
+prestasiRouter.get("/:id", authMiddleware, async (req: any, res) => {
   const p = await prisma.prestasi.findUnique({ where: { id: String(req.params.id) }, include: { bukti: true, siswa: true } });
   if (!p) return fail(res, 404, "NOT_FOUND", "Tidak ditemukan");
+
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessSiswa(req.user, p.siswaId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke data prestasi siswa ini");
+  }
+
   ok(res, p);
 });
 
@@ -78,17 +100,20 @@ prestasiRouter.put("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (
   }
   const { judul, bidang, tingkat, peringkat, tanggalPerolehan, penyelenggara } = req.body || {};
   try {
-    ok(res, await prisma.prestasi.update({
-      where: { id },
-      data: {
-        judul,
-        bidang,
-        tingkat,
-        peringkat,
-        tanggalPerolehan: tanggalPerolehan ? new Date(tanggalPerolehan) : undefined,
-        penyelenggara,
-      },
-    }));
+    ok(
+      res,
+      await prisma.prestasi.update({
+        where: { id },
+        data: {
+          judul,
+          bidang,
+          tingkat,
+          peringkat,
+          tanggalPerolehan: tanggalPerolehan ? new Date(tanggalPerolehan) : undefined,
+          penyelenggara,
+        },
+      })
+    );
   } catch (err) {
     sendError(res, err);
   }
@@ -97,15 +122,18 @@ prestasiRouter.put("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (
 prestasiRouter.patch("/:id/verifikasi", authMiddleware, requireRole("ADMIN"), async (req, res) => {
   const { status, catatanVerifikasi } = req.body || {};
   try {
-    ok(res, await prisma.prestasi.update({
-      where: { id: String(req.params.id) },
-      data: {
-        statusVerifikasi: status,
-        catatanVerifikasi,
-        diverifikasiOlehId: (req as any).user.id,
-        diverifikasiAt: status === "DIVERIFIKASI" ? new Date() : null,
-      },
-    }));
+    ok(
+      res,
+      await prisma.prestasi.update({
+        where: { id: String(req.params.id) },
+        data: {
+          statusVerifikasi: status,
+          catatanVerifikasi,
+          diverifikasiOlehId: (req as any).user.id,
+          diverifikasiAt: status === "DIVERIFIKASI" ? new Date() : null,
+        },
+      })
+    );
   } catch (err) {
     sendError(res, err);
   }
@@ -121,20 +149,9 @@ prestasiRouter.delete("/:id", authMiddleware, async (req: any, res) => {
   ok(res, null);
 });
 
-const uploadDir = env.UPLOAD_DIR;
-try {
-  if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-} catch (e) {
-  console.warn("[WARN] Gagal membuat direktori upload:", e);
-}
-
-const storage = multer.diskStorage({
-  destination: uploadDir,
-  filename: (_req, file, cb) => cb(null, `${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(file.originalname)}`),
-});
-
+// Multer memory storage agar kompatibel dengan Local dan Object Storage Driver
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: env.MAX_UPLOAD_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const allowed = ["application/pdf", "image/jpeg", "image/png"];
@@ -146,15 +163,27 @@ const upload = multer({
 prestasiRouter.post("/:id/bukti", authMiddleware, upload.single("file"), async (req: any, res) => {
   const file = req.file;
   if (!file) return fail(res, 400, "VALIDATION_ERROR", "File wajib");
+
+  const prestasi = await prisma.prestasi.findUnique({ where: { id: String(req.params.id) } });
+  if (!prestasi) return fail(res, 404, "NOT_FOUND", "Prestasi tidak ditemukan");
+
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessSiswa(req.user, prestasi.siswaId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke prestasi siswa ini");
+  }
+
   try {
+    const storageService = getStorageService();
+    const saved = await storageService.save(file);
+
     const b = await prisma.buktiPrestasi.create({
       data: {
         prestasiId: String(req.params.id),
         namaFileAsli: file.originalname,
-        namaFileSimpan: file.filename,
+        namaFileSimpan: saved.filename,
         mimeType: file.mimetype,
         ukuranByte: file.size,
-        storagePath: file.path,
+        storagePath: saved.storagePath,
       },
     });
     ok(res, b, "Uploaded");
@@ -163,14 +192,49 @@ prestasiRouter.post("/:id/bukti", authMiddleware, upload.single("file"), async (
   }
 });
 
-prestasiRouter.get("/:id/bukti/:buktiId", authMiddleware, async (req, res) => {
-  const b = await prisma.buktiPrestasi.findUnique({ where: { id: String(req.params.buktiId) } });
+prestasiRouter.get("/:id/bukti/:buktiId", authMiddleware, async (req: any, res) => {
+  const b = await prisma.buktiPrestasi.findUnique({
+    where: { id: String(req.params.buktiId) },
+    include: { prestasi: true },
+  });
   if (!b) return fail(res, 404, "NOT_FOUND", "Tidak ditemukan");
-  res.sendFile(path.resolve(b.storagePath));
+
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessSiswa(req.user, b.prestasi.siswaId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke berkas ini");
+  }
+
+  try {
+    const storageService = getStorageService();
+    const result = await storageService.get(b.storagePath);
+    if (result.localPath) {
+      res.sendFile(result.localPath);
+    } else if (result.buffer) {
+      res.setHeader("Content-Type", result.contentType || b.mimeType);
+      res.send(result.buffer);
+    } else {
+      fail(res, 404, "NOT_FOUND", "Berkas fisik tidak ditemukan");
+    }
+  } catch (err: any) {
+    fail(res, 404, "NOT_FOUND", err.message || "Berkas tidak ditemukan");
+  }
 });
 
-prestasiRouter.delete("/:id/bukti/:buktiId", authMiddleware, async (req, res) => {
+prestasiRouter.delete("/:id/bukti/:buktiId", authMiddleware, async (req: any, res) => {
+  const b = await prisma.buktiPrestasi.findUnique({
+    where: { id: String(req.params.buktiId) },
+    include: { prestasi: true },
+  });
+  if (!b) return fail(res, 404, "NOT_FOUND", "Tidak ditemukan");
+
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessSiswa(req.user, b.prestasi.siswaId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak berhak menghapus berkas ini");
+  }
+
   try {
+    const storageService = getStorageService();
+    await storageService.delete(b.storagePath);
     await prisma.buktiPrestasi.delete({ where: { id: String(req.params.buktiId) } });
     ok(res, null);
   } catch (err) {

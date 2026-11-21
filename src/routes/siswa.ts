@@ -2,7 +2,7 @@ import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
-import { guruForUser, isGuruOwnerOfSiswa } from "../middleware/scope";
+import { guruClassScope, guruCanAccessSiswa } from "../middleware/scope";
 
 export const siswaRouter = createRouter();
 
@@ -13,22 +13,24 @@ siswaRouter.get("/", authMiddleware, async (req: any, res) => {
   const kelasId = req.query.kelasId ? String(req.query.kelasId) : undefined;
   const where: any = { deletedAt: null };
   if (search) where.OR = [{ nama: { contains: search } }, { nis: { contains: search } }];
-  if (kelasId) where.kelasId = kelasId;
 
-  // guru scoping
+  // Scoping guru yang konsisten (wali kelas + penugasan)
   if (req.user.role === "GURU") {
-    const g = await guruForUser(req.user.id);
-    if (!g) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan untuk akun ini");
-    const pens = await prisma.penugasanGuru.findMany({ where: { guruId: g.id } });
-    const kelasIds = [...new Set(pens.map((p) => p.kelasId).filter((id): id is string => id !== null))];
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan untuk akun ini");
+
     if (kelasId) {
-      if (!kelasIds.includes(kelasId)) {
+      if (scope.kelasIds !== "all" && !scope.kelasIds.includes(kelasId)) {
         return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke kelas ini");
       }
       where.kelasId = kelasId;
     } else {
-      where.kelasId = { in: kelasIds };
+      if (scope.kelasIds !== "all") {
+        where.kelasId = { in: scope.kelasIds };
+      }
     }
+  } else if (kelasId) {
+    where.kelasId = kelasId;
   }
 
   const [total, data] = await Promise.all([
@@ -41,18 +43,27 @@ siswaRouter.get("/", authMiddleware, async (req: any, res) => {
 siswaRouter.get("/search", authMiddleware, async (req: any, res) => {
   const q = String(req.query.q || "");
   const where: any = { deletedAt: null, OR: [{ nama: { contains: q } }, { nis: { contains: q } }] };
+
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    if (scope.kelasIds !== "all") {
+      where.kelasId = { in: scope.kelasIds };
+    }
+  }
+
   ok(res, await prisma.siswa.findMany({ where, take: 20 }));
 });
 
 siswaRouter.get("/:id", authMiddleware, async (req: any, res) => {
   const s = await prisma.siswa.findUnique({ where: { id: String(req.params.id) }, include: { kelas: true } });
   if (!s || s.deletedAt) return fail(res, 404, "NOT_FOUND", "Siswa tidak ditemukan");
+
   if (req.user.role === "GURU") {
-    const g = await guruForUser(req.user.id);
-    if (!g) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
-    const allowed = await isGuruOwnerOfSiswa(g.id, s.id);
+    const allowed = await guruCanAccessSiswa(req.user, s.id);
     if (!allowed) return fail(res, 403, "FORBIDDEN", "Bukan tanggung jawab Anda");
   }
+
   ok(res, s);
 });
 

@@ -2,6 +2,7 @@ import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
+import { guruCanAccessKelas } from "../middleware/scope";
 
 export const kelasRouter = createRouter();
 
@@ -59,8 +60,13 @@ kelasRouter.delete("/:id", authMiddleware, requireRole("ADMIN"), async (req, res
   }
 });
 
-kelasRouter.get("/:id/siswa", authMiddleware, async (req, res) => {
-  ok(res, await prisma.siswa.findMany({ where: { kelasId: String(req.params.id), deletedAt: null } }));
+kelasRouter.get("/:id/siswa", authMiddleware, async (req: any, res) => {
+  const kelasId = String(req.params.id);
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessKelas(req.user, kelasId);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke kelas ini");
+  }
+  ok(res, await prisma.siswa.findMany({ where: { kelasId, deletedAt: null } }));
 });
 
 kelasRouter.put("/:id/siswa", authMiddleware, requireRole("ADMIN"), async (req, res) => {

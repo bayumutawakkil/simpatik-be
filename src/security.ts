@@ -22,12 +22,23 @@ export function passwordPolicyError(password: unknown): string | null {
 
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === "test" ? 1000 : Number(process.env.LOGIN_RATE_LIMIT_MAX || 100),
+  max: process.env.NODE_ENV === "test" ? 1000 : Number(process.env.LOGIN_RATE_LIMIT_MAX || 10),
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
     error: { code: "RATE_LIMITED", message: "Terlalu banyak percobaan login. Coba lagi nanti." },
+  },
+});
+
+export const ortuLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === "test" ? 1000 : Number(process.env.ORTU_RATE_LIMIT_MAX || 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: "RATE_LIMITED", message: "Terlalu banyak permintaan. Coba lagi nanti." },
   },
 });
 
