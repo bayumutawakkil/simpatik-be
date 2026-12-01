@@ -7,7 +7,13 @@ import { guruCanAccessKelas } from "../middleware/scope";
 export const kelasRouter = createRouter();
 
 kelasRouter.get("/", authMiddleware, async (_req, res) => {
-  const list = await prisma.kelas.findMany({ where: { deletedAt: null }, include: { waliKelas: true } });
+  const list = await prisma.kelas.findMany({
+    where: { deletedAt: null },
+    include: {
+      waliKelas: true,
+      _count: { select: { siswa: { where: { deletedAt: null } }, penugasan: true } },
+    },
+  });
   ok(res, list);
 });
 

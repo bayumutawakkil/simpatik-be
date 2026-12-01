@@ -14,7 +14,16 @@ guruRouter.get("/", authMiddleware, async (req, res) => {
   if (search) where.OR = [{ nama: { contains: search } }, { nip: { contains: search } }];
   const [total, data] = await Promise.all([
     prisma.guru.count({ where }),
-    prisma.guru.findMany({ where, skip: (page - 1) * limit, take: limit, include: { penugasan: true } }),
+    prisma.guru.findMany({
+      where,
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        user: { select: { id: true, name: true, email: true, role: true, isActive: true } },
+        penugasan: { include: { kelas: true, mapel: true } },
+        kelasWali: true,
+      },
+    }),
   ]);
   ok(res, data, undefined, { page, limit, total, totalPages: Math.ceil(total / limit) });
 });
@@ -30,15 +39,20 @@ guruRouter.get("/:id", authMiddleware, async (req, res) => {
 
 guruRouter.post("/", authMiddleware, requireRole("ADMIN"), async (req, res) => {
   const { nip, nama, alamat, noTelepon, email, password } = req.body || {};
-  let userId: string | undefined;
-  if (email) {
-    const u = await prisma.user.create({
-      data: { name: nama, email, passwordHash: await bcrypt.hash(password || "password123", 10), role: "GURU" },
-    });
-    userId = u.id;
-  }
   try {
-    const g = await prisma.guru.create({ data: { nip, nama, alamat, noTelepon, userId } });
+    const g = await prisma.$transaction(async (tx) => {
+      let userId: string | undefined;
+      if (email) {
+        const user = await tx.user.create({
+          data: { name: nama, email, passwordHash: await bcrypt.hash(password || "password123", 10), role: "GURU" },
+        });
+        userId = user.id;
+      }
+      return tx.guru.create({
+        data: { nip, nama, alamat, noTelepon, userId },
+        include: { user: { select: { id: true, name: true, email: true, role: true, isActive: true } } },
+      });
+    });
     ok(res, g, "Created");
   } catch (err) {
     sendError(res, err);
