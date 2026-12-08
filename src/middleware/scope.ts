@@ -72,3 +72,58 @@ export async function guruCanAccessKelas(user: { id: string; role: string }, kel
   if (scope.kelasIds === "all") return true;
   return scope.kelasIds.includes(kelasId);
 }
+
+/** Memastikan guruId yang dipakai ADMIN merujuk ke baris Guru yang valid. */
+export async function resolveGuruIdForAdmin(reqGuruId: unknown, siswaId?: string): Promise<string | null> {
+  if (typeof reqGuruId === "string" && reqGuruId.trim()) {
+    const g = await prisma.guru.findUnique({ where: { id: reqGuruId.trim() }, select: { id: true } });
+    if (g) return g.id;
+  }
+  if (siswaId) {
+    const s = await prisma.siswa.findUnique({
+      where: { id: siswaId },
+      select: { kelas: { select: { waliKelasId: true } } },
+    });
+    if (s?.kelas?.waliKelasId) return s.kelas.waliKelasId;
+  }
+  return null;
+}
+
+/** Cek apakah guru berhak mencatat/melihat tahfidz siswa (muhafiz halaqah, wali kelas, atau penugasan kelas). */
+export async function guruCanAccessTahfidzSiswa(user: { id: string; role: string }, siswaId: string): Promise<boolean> {
+  if (user.role === "ADMIN" || user.role === "KEPSEK") return true;
+  if (user.role !== "GURU") return false;
+  const g = await guruForUser(user.id);
+  if (!g) return false;
+
+  const [inClassScope, inHalaqah] = await Promise.all([
+    isGuruOwnerOfSiswa(g.id, siswaId),
+    prisma.halaqahAnggota.findFirst({
+      where: {
+        siswaId,
+        halaqah: { muhafizId: g.id, deletedAt: null },
+      },
+      select: { siswaId: true },
+    }),
+  ]);
+  return Boolean(inClassScope || inHalaqah);
+}
+
+/** Daftar ID siswa dalam scope guru untuk modul tahfidz (kelas scope + anggota halaqah asuhan). */
+export async function guruTahfidzSiswaIds(userId: string): Promise<string[] | "all" | null> {
+  const scope = await guruClassScope(userId);
+  if (!scope) return null;
+  if (scope.kelasIds === "all") return "all";
+
+  const [classStudents, halaqahMembers] = await Promise.all([
+    scope.kelasIds.length
+      ? prisma.siswa.findMany({ where: { kelasId: { in: scope.kelasIds }, deletedAt: null }, select: { id: true } })
+      : Promise.resolve([]),
+    prisma.halaqahAnggota.findMany({
+      where: { halaqah: { muhafizId: scope.guruId, deletedAt: null } },
+      select: { siswaId: true },
+    }),
+  ]);
+
+  return [...new Set([...classStudents.map((s) => s.id), ...halaqahMembers.map((h) => h.siswaId)])];
+}

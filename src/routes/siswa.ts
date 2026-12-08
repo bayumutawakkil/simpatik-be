@@ -3,6 +3,7 @@ import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
 import { guruClassScope, guruCanAccessSiswa } from "../middleware/scope";
+import { USER_PUBLIC_SELECT } from "../security";
 
 export const siswaRouter = createRouter();
 
@@ -53,6 +54,19 @@ siswaRouter.get("/search", authMiddleware, async (req: any, res) => {
   }
 
   ok(res, await prisma.siswa.findMany({ where, take: 20 }));
+});
+
+siswaRouter.get("/:id/wali", authMiddleware, requireRole("ADMIN"), async (req, res) => {
+  const siswaId = String(req.params.id);
+  const siswa = await prisma.siswa.findUnique({ where: { id: siswaId }, select: { id: true, deletedAt: true } });
+  if (!siswa || siswa.deletedAt) return fail(res, 404, "NOT_FOUND", "Siswa tidak ditemukan");
+
+  const list = await prisma.waliSiswa.findMany({
+    where: { siswaId },
+    include: { user: { select: USER_PUBLIC_SELECT } },
+    orderBy: { createdAt: "asc" },
+  });
+  ok(res, list);
 });
 
 siswaRouter.get("/:id", authMiddleware, async (req: any, res) => {

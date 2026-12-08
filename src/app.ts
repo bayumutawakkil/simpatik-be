@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import { env } from "./config/env";
+import { ortuLimiter } from "./security";
 import { sendError, ok, fail } from "./lib/response";
 import { authRouter } from "./routes/auth";
 import { usersRouter } from "./routes/users";
@@ -19,6 +20,15 @@ import { monitoringRouter } from "./routes/monitoring";
 import { dashboardRouter } from "./routes/dashboard";
 import { laporanRouter } from "./routes/laporan";
 import { pengaturanRouter } from "./routes/pengaturan";
+import { tahunAjaranRouter } from "./routes/tahunAjaran";
+import { semesterRouter } from "./routes/semester";
+import { riwayatKelasRouter } from "./routes/riwayatKelas";
+import { bobotNilaiRouter } from "./routes/bobotNilai";
+import { waliSiswaRouter } from "./routes/waliSiswa";
+import { raporRouter } from "./routes/rapor";
+import { ortuRouter } from "./routes/ortu";
+import { notifikasiRouter } from "./routes/notifikasi";
+import { tahfidzRouter } from "./routes/tahfidz";
 
 // Patch global untuk serialisasi JSON BigInt agar tidak melempar TypeError
 (BigInt.prototype as any).toJSON = function () {
@@ -76,6 +86,15 @@ app.use("/api/monitoring", monitoringRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/laporan", laporanRouter);
 app.use("/api/pengaturan", pengaturanRouter);
+app.use("/api/tahun-ajaran", tahunAjaranRouter);
+app.use("/api/semester", semesterRouter);
+app.use("/api/riwayat-kelas", riwayatKelasRouter);
+app.use("/api/bobot-nilai", bobotNilaiRouter);
+app.use("/api/wali-siswa", waliSiswaRouter);
+app.use("/api/rapor", raporRouter);
+app.use("/api/ortu", ortuLimiter, ortuRouter);
+app.use("/api/notifikasi", notifikasiRouter);
+app.use("/api/tahfidz", tahfidzRouter);
 
 // Global error handler
 app.use((err: any, _req: any, res: any, _next: any) => {

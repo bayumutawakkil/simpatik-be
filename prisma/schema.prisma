@@ -23,8 +23,32 @@ enum RolePengguna {
   ADMIN
   GURU
   KEPSEK
+  ORANG_TUA
 
   @@map("role_pengguna")
+}
+
+enum HubunganWali {
+  AYAH
+  IBU
+  WALI
+
+  @@map("hubungan_wali")
+}
+
+enum JenisSetoran {
+  ZIYADAH
+  MURAJAAH
+
+  @@map("jenis_setoran")
+}
+
+enum StatusSetoran {
+  LANCAR
+  PERLU_PERBAIKAN
+  ULANG
+
+  @@map("status_setoran")
 }
 
 enum JenisKelamin {
@@ -89,25 +113,37 @@ enum StatusPerkembanganSiswa {
   @@map("status_perkembangan_siswa")
 }
 
+enum NamaSemester {
+  GANJIL
+  GENAP
+
+  @@map("nama_semester")
+}
+
 // ============================================================================
 // MODELS (Sesuai V002__tables.sql)
 // ============================================================================
 
 model User {
-  id           String       @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
-  name         String       @map("name") @db.VarChar(100)
-  email        String       @unique @map("email") @db.Citext
-  passwordHash String       @map("password_hash") @db.VarChar(255)
-  role         RolePengguna @map("role")
-  isActive     Boolean      @default(true) @map("is_active")
-  lastLoginAt  DateTime?    @map("last_login_at") @db.Timestamptz(6)
-  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                 String       @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  name               String       @map("name") @db.VarChar(100)
+  email              String       @unique @map("email") @db.Citext
+  passwordHash       String       @map("password_hash") @db.VarChar(255)
+  role               RolePengguna @map("role")
+  isActive           Boolean      @default(true) @map("is_active")
+  mustChangePassword Boolean      @default(false) @map("must_change_password")
+  lastLoginAt        DateTime?    @map("last_login_at") @db.Timestamptz(6)
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
   guru                 Guru?
   auditLogs            AuditLog[]
-  prestasiDiverifikasi Prestasi[] @relation("PrestasiVerifikator")
+  prestasiDiverifikasi Prestasi[]     @relation("PrestasiVerifikator")
+  waliSiswa            WaliSiswa[]
+  notifikasi           Notifikasi[]
+  preferensiNotifikasi PreferensiNotifikasi[]
+  aksesOrtuLogs        AksesOrtuLog[]
 
   @@map("users")
 }
@@ -131,6 +167,8 @@ model Guru {
   kehadiranDicatat    Kehadiran[]
   prestasiDicatat     Prestasi[]            @relation("PrestasiPencatat")
   catatanPerkembangan CatatanPerkembangan[]
+  halaqahDiasuh       Halaqah[]             @relation("MuhafizHalaqah")
+  setoranTahfidz      SetoranTahfidz[]
 
   @@map("guru")
 }
@@ -146,9 +184,11 @@ model Kelas {
   updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
-  waliKelas Guru?           @relation("WaliKelas", fields: [waliKelasId], references: [id], onDelete: SetNull)
-  siswa     Siswa[]
-  penugasan PenugasanGuru[]
+  waliKelas    Guru?               @relation("WaliKelas", fields: [waliKelasId], references: [id], onDelete: SetNull)
+  siswa        Siswa[]
+  penugasan    PenugasanGuru[]
+  riwayatKelas  RiwayatKelasSiswa[]
+  targetTahfidz TargetTahfidz[]
 
   @@unique([nama, tahunAjaran], map: "uq_kelas_nama_tahun_ajaran")
   @@map("kelas")
@@ -174,6 +214,14 @@ model Siswa {
   kehadiran           Kehadiran[]
   prestasi            Prestasi[]
   catatanPerkembangan CatatanPerkembangan[]
+  riwayatKelas        RiwayatKelasSiswa[]
+  waliSiswa           WaliSiswa[]
+  notifikasi          Notifikasi[]
+  aksesOrtuLogs       AksesOrtuLog[]
+  halaqahAnggota      HalaqahAnggota[]
+  setoranTahfidz      SetoranTahfidz[]
+  progresAyatHafalan  ProgresAyatHafalan[]
+  targetTahfidz       TargetTahfidz[]
 
   @@index([kelasId], map: "idx_siswa_kelas_id")
   @@map("siswa")
@@ -189,9 +237,10 @@ model MataPelajaran {
   updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
-  penugasan PenugasanGuru[]
-  nilai     Nilai[]
-  kehadiran Kehadiran[]
+  penugasan  PenugasanGuru[]
+  nilai      Nilai[]
+  kehadiran  Kehadiran[]
+  bobotNilai BobotNilai?
 
   @@map("mata_pelajaran")
 }
@@ -219,22 +268,26 @@ model Nilai {
   siswaId         String     @map("siswa_id") @db.Uuid
   mataPelajaranId String     @map("mata_pelajaran_id") @db.Uuid
   guruId          String     @map("guru_id") @db.Uuid
+  semesterId      String?    @map("semester_id") @db.Uuid
   periode         String     @map("periode") @db.VarChar(20)
   jenis           JenisNilai @map("jenis")
   pertemuan       Int        @default(1) @map("pertemuan") @db.SmallInt
   nilai           Decimal    @map("nilai") @db.Decimal(5, 2)
+  isPublished     Boolean    @default(false) @map("is_published")
   createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
-  siswa Siswa         @relation(fields: [siswaId], references: [id], onDelete: Cascade)
-  mapel MataPelajaran @relation(fields: [mataPelajaranId], references: [id], onDelete: Restrict)
-  guru  Guru          @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  siswa    Siswa         @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  mapel    MataPelajaran @relation(fields: [mataPelajaranId], references: [id], onDelete: Restrict)
+  guru     Guru          @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  semester Semester?     @relation(fields: [semesterId], references: [id], onDelete: SetNull)
 
   @@unique([siswaId, mataPelajaranId, periode, jenis, pertemuan], map: "uq_nilai_siswa_mapel_periode_jenis_pertemuan")
   @@index([siswaId, mataPelajaranId, periode], map: "idx_nilai_siswa_mapel_periode")
   @@index([mataPelajaranId, periode], map: "idx_nilai_mapel_periode")
   @@index([guruId], map: "idx_nilai_guru_id")
+  @@index([semesterId], map: "idx_nilai_semester_id")
   @@map("nilai")
 }
 
@@ -243,6 +296,7 @@ model Kehadiran {
   siswaId         String          @map("siswa_id") @db.Uuid
   mataPelajaranId String          @map("mata_pelajaran_id") @db.Uuid
   guruId          String          @map("guru_id") @db.Uuid
+  semesterId      String?         @map("semester_id") @db.Uuid
   tanggal         DateTime        @map("tanggal") @db.Date
   status          StatusKehadiran @map("status")
   keterangan      String?         @map("keterangan") @db.Text
@@ -250,20 +304,23 @@ model Kehadiran {
   updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
-  siswa Siswa         @relation(fields: [siswaId], references: [id], onDelete: Cascade)
-  mapel MataPelajaran @relation(fields: [mataPelajaranId], references: [id], onDelete: Restrict)
-  guru  Guru          @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  siswa    Siswa         @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  mapel    MataPelajaran @relation(fields: [mataPelajaranId], references: [id], onDelete: Restrict)
+  guru     Guru          @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  semester Semester?     @relation(fields: [semesterId], references: [id], onDelete: SetNull)
 
   @@unique([siswaId, mataPelajaranId, tanggal], map: "uq_kehadiran_siswa_mapel_tanggal")
   @@index([siswaId, tanggal], map: "idx_kehadiran_siswa_tanggal")
   @@index([mataPelajaranId, tanggal], map: "idx_kehadiran_mapel_tanggal")
   @@index([guruId], map: "idx_kehadiran_guru_id")
+  @@index([semesterId], map: "idx_kehadiran_semester_id")
   @@map("kehadiran")
 }
 
 model Prestasi {
   id                 String           @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
   siswaId            String           @map("siswa_id") @db.Uuid
+  semesterId         String?          @map("semester_id") @db.Uuid
   judul              String           @map("judul") @db.VarChar(200)
   bidang             String           @map("bidang") @db.VarChar(50)
   tingkat            TingkatPrestasi  @map("tingkat")
@@ -282,11 +339,13 @@ model Prestasi {
   siswa            Siswa           @relation(fields: [siswaId], references: [id], onDelete: Cascade)
   pencatat         Guru            @relation("PrestasiPencatat", fields: [dicatatOlehId], references: [id], onDelete: Restrict)
   diverifikasiOleh User?           @relation("PrestasiVerifikator", fields: [diverifikasiOlehId], references: [id], onDelete: SetNull)
+  semester         Semester?       @relation(fields: [semesterId], references: [id], onDelete: SetNull)
   bukti            BuktiPrestasi[]
 
   @@index([siswaId], map: "idx_prestasi_siswa_id")
   @@index([statusVerifikasi], map: "idx_prestasi_status_verifikasi")
   @@index([bidang, tingkat], map: "idx_prestasi_bidang_tingkat")
+  @@index([semesterId], map: "idx_prestasi_semester_id")
   @@map("prestasi")
 }
 
@@ -307,21 +366,155 @@ model BuktiPrestasi {
 }
 
 model CatatanPerkembangan {
-  id        String            @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
-  siswaId   String            @map("siswa_id") @db.Uuid
-  guruId    String            @map("guru_id") @db.Uuid
-  aspek     AspekPerkembangan @map("aspek")
-  isi       String            @map("isi") @db.Text
-  tanggal   DateTime          @map("tanggal") @db.Date
-  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id         String            @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  siswaId    String            @map("siswa_id") @db.Uuid
+  guruId     String            @map("guru_id") @db.Uuid
+  semesterId String?           @map("semester_id") @db.Uuid
+  aspek           AspekPerkembangan @map("aspek")
+  isi             String            @map("isi") @db.Text
+  tanggal         DateTime          @map("tanggal") @db.Date
+  visibleToParent Boolean           @default(false) @map("visible_to_parent")
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   // Relasi
-  siswa Siswa @relation(fields: [siswaId], references: [id], onDelete: Cascade)
-  guru  Guru  @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  siswa    Siswa     @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  guru     Guru      @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  semester Semester? @relation(fields: [semesterId], references: [id], onDelete: SetNull)
 
   @@index([siswaId, tanggal(sort: Desc)], map: "idx_catatan_perkembangan_siswa_tanggal")
+  @@index([semesterId], map: "idx_catatan_semester_id")
   @@map("catatan_perkembangan")
+}
+
+model TahunAjaran {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  nama           String     @unique @map("nama") @db.VarChar(9)
+  tanggalMulai   DateTime   @map("tanggal_mulai") @db.Date
+  tanggalSelesai DateTime   @map("tanggal_selesai") @db.Date
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  semester Semester[]
+
+  @@map("tahun_ajaran")
+}
+
+model Semester {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  tahunAjaranId String       @map("tahun_ajaran_id") @db.Uuid
+  nama          NamaSemester @map("nama")
+  isAktif       Boolean      @default(false) @map("is_aktif")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tahunAjaran         TahunAjaran           @relation(fields: [tahunAjaranId], references: [id], onDelete: Cascade)
+  riwayatKelas        RiwayatKelasSiswa[]
+  nilai               Nilai[]
+  kehadiran           Kehadiran[]
+  catatanPerkembangan CatatanPerkembangan[]
+  prestasi            Prestasi[]
+  halaqah             Halaqah[]
+  setoranTahfidz      SetoranTahfidz[]
+  targetTahfidz       TargetTahfidz[]
+
+  @@unique([tahunAjaranId, nama], map: "uq_semester_tahun_nama")
+  @@map("semester")
+}
+
+model RiwayatKelasSiswa {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  siswaId       String    @map("siswa_id") @db.Uuid
+  kelasId       String    @map("kelas_id") @db.Uuid
+  semesterId    String    @map("semester_id") @db.Uuid
+  raporTerbitAt DateTime? @map("rapor_terbit_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  siswa    Siswa    @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  kelas    Kelas    @relation(fields: [kelasId], references: [id], onDelete: Restrict)
+  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+
+  @@unique([siswaId, semesterId], map: "uq_riwayat_kelas_siswa_semester")
+  @@index([kelasId], map: "idx_riwayat_kelas_kelas_id")
+  @@index([semesterId], map: "idx_riwayat_kelas_semester_id")
+  @@map("riwayat_kelas_siswa")
+}
+
+model WaliSiswa {
+  id        String       @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  siswaId   String       @map("siswa_id") @db.Uuid
+  hubungan  HubunganWali @map("hubungan")
+  isPrimary Boolean      @default(false) @map("is_primary")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  siswa Siswa @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, siswaId], map: "uq_wali_siswa_user_siswa")
+  @@index([siswaId], map: "idx_wali_siswa_siswa_id")
+  @@map("wali_siswa")
+}
+
+model Notifikasi {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  siswaId   String?   @map("siswa_id") @db.Uuid
+  jenis     String    @map("jenis") @db.VarChar(30)
+  judul     String    @map("judul") @db.VarChar(150)
+  isi       String    @map("isi") @db.Text
+  dibacaAt  DateTime? @map("dibaca_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  siswa Siswa? @relation(fields: [siswaId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_notifikasi_user_created_at")
+  @@map("notifikasi")
+}
+
+model PreferensiNotifikasi {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  jenis     String   @map("jenis") @db.VarChar(40)
+  aktif     Boolean  @default(true) @map("aktif")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jenis], map: "uq_preferensi_notifikasi_user_jenis")
+  @@map("preferensi_notifikasi")
+}
+
+model AksesOrtuLog {
+  id       String   @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  siswaId  String   @map("siswa_id") @db.Uuid
+  endpoint String   @map("endpoint") @db.VarChar(200)
+  waktu    DateTime @default(now()) @map("waktu") @db.Timestamptz(6)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  siswa Siswa @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+
+  @@index([userId, waktu(sort: Desc)], map: "idx_akses_ortu_log_user_waktu")
+  @@index([siswaId], map: "idx_akses_ortu_log_siswa_id")
+  @@map("akses_ortu_log")
+}
+
+model BobotNilai {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  mataPelajaranId String?  @unique @map("mata_pelajaran_id") @db.Uuid
+  harian          Int      @map("harian") @db.SmallInt
+  tugas           Int      @map("tugas") @db.SmallInt
+  uts             Int      @map("uts") @db.SmallInt
+  uas             Int      @map("uas") @db.SmallInt
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mapel MataPelajaran? @relation(fields: [mataPelajaranId], references: [id], onDelete: Cascade)
+
+  @@map("bobot_nilai")
 }
 
 model PengaturanSistem {
@@ -349,4 +542,126 @@ model AuditLog {
   @@index([entitas, entitasId], map: "idx_audit_log_entitas_entitas_id")
   @@index([createdAt(sort: Desc)], map: "idx_audit_log_created_at_desc")
   @@map("audit_log")
+}
+
+model Surah {
+  id         Int    @id @map("id")
+  nama       String @map("nama") @db.VarChar(50)
+  jumlahAyat Int    @map("jumlah_ayat")
+
+  juzBatas           JuzBatas[]
+  setoranMulai       SetoranTahfidz[]     @relation("SetoranSurahMulai")
+  setoranSelesai     SetoranTahfidz[]     @relation("SetoranSurahSelesai")
+  progresAyatHafalan ProgresAyatHafalan[]
+
+  @@map("surah")
+}
+
+model JuzBatas {
+  juz     Int @id @map("juz")
+  surahId Int @map("surah_id")
+  ayat    Int @map("ayat")
+
+  surah Surah @relation(fields: [surahId], references: [id], onDelete: Restrict)
+
+  @@map("juz_batas")
+}
+
+model Halaqah {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  nama       String    @map("nama") @db.VarChar(80)
+  muhafizId  String    @map("muhafiz_id") @db.Uuid
+  semesterId String    @map("semester_id") @db.Uuid
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  muhafiz  Guru             @relation("MuhafizHalaqah", fields: [muhafizId], references: [id], onDelete: Restrict)
+  semester Semester         @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  anggota  HalaqahAnggota[]
+  setoran  SetoranTahfidz[]
+
+  @@index([muhafizId], map: "idx_halaqah_muhafiz_id")
+  @@index([semesterId], map: "idx_halaqah_semester_id")
+  @@map("halaqah")
+}
+
+model HalaqahAnggota {
+  halaqahId String   @map("halaqah_id") @db.Uuid
+  siswaId   String   @map("siswa_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  halaqah Halaqah @relation(fields: [halaqahId], references: [id], onDelete: Cascade)
+  siswa   Siswa   @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+
+  @@id([halaqahId, siswaId])
+  @@index([siswaId], map: "idx_halaqah_anggota_siswa_id")
+  @@map("halaqah_anggota")
+}
+
+model SetoranTahfidz {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  siswaId         String        @map("siswa_id") @db.Uuid
+  guruId          String        @map("guru_id") @db.Uuid
+  semesterId      String        @map("semester_id") @db.Uuid
+  halaqahId       String?       @map("halaqah_id") @db.Uuid
+  tanggal         DateTime      @map("tanggal") @db.Date
+  jenis           JenisSetoran  @map("jenis")
+  surahMulaiId    Int           @map("surah_mulai_id")
+  ayatMulai       Int           @map("ayat_mulai")
+  surahSelesaiId  Int           @map("surah_selesai_id")
+  ayatSelesai     Int           @map("ayat_selesai")
+  jumlahAyat      Int           @map("jumlah_ayat")
+  nilaiTajwid     Decimal       @map("nilai_tajwid") @db.Decimal(5, 2)
+  nilaiMakhraj    Decimal       @map("nilai_makhraj") @db.Decimal(5, 2)
+  nilaiKelancaran Decimal       @map("nilai_kelancaran") @db.Decimal(5, 2)
+  nilaiAkhir      Decimal       @map("nilai_akhir") @db.Decimal(5, 2)
+  status          StatusSetoran @map("status")
+  catatan         String?       @map("catatan") @db.Text
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  siswa        Siswa    @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  guru         Guru     @relation(fields: [guruId], references: [id], onDelete: Restrict)
+  semester     Semester @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  halaqah      Halaqah? @relation(fields: [halaqahId], references: [id], onDelete: SetNull)
+  surahMulai   Surah    @relation("SetoranSurahMulai", fields: [surahMulaiId], references: [id], onDelete: Restrict)
+  surahSelesai Surah    @relation("SetoranSurahSelesai", fields: [surahSelesaiId], references: [id], onDelete: Restrict)
+
+  @@index([siswaId, tanggal(sort: Desc)], map: "idx_setoran_tahfidz_siswa_tanggal")
+  @@index([semesterId], map: "idx_setoran_tahfidz_semester_id")
+  @@map("setoran_tahfidz")
+}
+
+model ProgresAyatHafalan {
+  siswaId              String    @map("siswa_id") @db.Uuid
+  surahId              Int       @map("surah_id")
+  ayat                 Int       @map("ayat")
+  pertamaLancarAt      DateTime  @map("pertama_lancar_at") @db.Date
+  terakhirDimurajaahAt DateTime? @map("terakhir_dimurajaah_at") @db.Date
+
+  siswa Siswa @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+  surah Surah @relation(fields: [surahId], references: [id], onDelete: Restrict)
+
+  @@id([siswaId, surahId, ayat])
+  @@index([siswaId, pertamaLancarAt], map: "idx_progres_ayat_siswa_tanggal")
+  @@map("progres_ayat_hafalan")
+}
+
+model TargetTahfidz {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @map("id") @db.Uuid
+  semesterId String   @map("semester_id") @db.Uuid
+  kelasId    String?  @map("kelas_id") @db.Uuid
+  siswaId    String?  @map("siswa_id") @db.Uuid
+  targetAyat Int      @map("target_ayat")
+  keterangan String?  @map("keterangan") @db.Text
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  semester Semester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  kelas    Kelas?   @relation(fields: [kelasId], references: [id], onDelete: Cascade)
+  siswa    Siswa?   @relation(fields: [siswaId], references: [id], onDelete: Cascade)
+
+  @@index([semesterId], map: "idx_target_tahfidz_semester")
+  @@map("target_tahfidz")
 }

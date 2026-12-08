@@ -3,6 +3,7 @@ import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
+import { USER_PUBLIC_SELECT, passwordPolicyError } from "../security";
 
 export const guruRouter = createRouter();
 
@@ -31,7 +32,7 @@ guruRouter.get("/", authMiddleware, async (req, res) => {
 guruRouter.get("/:id", authMiddleware, async (req, res) => {
   const g = await prisma.guru.findUnique({
     where: { id: String(req.params.id) },
-    include: { penugasan: { include: { kelas: true, mapel: true } }, user: true },
+    include: { penugasan: { include: { kelas: true, mapel: true } }, user: { select: USER_PUBLIC_SELECT } },
   });
   if (!g || g.deletedAt) return fail(res, 404, "NOT_FOUND", "Guru tidak ditemukan");
   ok(res, g);
@@ -39,18 +40,22 @@ guruRouter.get("/:id", authMiddleware, async (req, res) => {
 
 guruRouter.post("/", authMiddleware, requireRole("ADMIN"), async (req, res) => {
   const { nip, nama, alamat, noTelepon, email, password } = req.body || {};
+  if (email) {
+    const pwErr = passwordPolicyError(password);
+    if (pwErr) return fail(res, 400, "VALIDATION_ERROR", pwErr);
+  }
   try {
     const g = await prisma.$transaction(async (tx) => {
       let userId: string | undefined;
       if (email) {
         const user = await tx.user.create({
-          data: { name: nama, email, passwordHash: await bcrypt.hash(password || "password123", 10), role: "GURU" },
+          data: { name: nama, email, passwordHash: await bcrypt.hash(String(password), 10), role: "GURU" },
         });
         userId = user.id;
       }
       return tx.guru.create({
         data: { nip, nama, alamat, noTelepon, userId },
-        include: { user: { select: { id: true, name: true, email: true, role: true, isActive: true } } },
+        include: { user: { select: USER_PUBLIC_SELECT } },
       });
     });
     ok(res, g, "Created");

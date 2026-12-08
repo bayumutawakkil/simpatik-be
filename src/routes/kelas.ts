@@ -2,13 +2,21 @@ import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
-import { guruCanAccessKelas } from "../middleware/scope";
+import { guruCanAccessKelas, guruClassScope } from "../middleware/scope";
 
 export const kelasRouter = createRouter();
 
-kelasRouter.get("/", authMiddleware, async (_req, res) => {
+kelasRouter.get("/", authMiddleware, async (req: any, res) => {
+  const where: any = { deletedAt: null };
+  if (req.user.role === "GURU") {
+    const scope = await guruClassScope(req.user.id);
+    if (!scope) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    if (scope.kelasIds !== "all") {
+      where.id = { in: scope.kelasIds };
+    }
+  }
   const list = await prisma.kelas.findMany({
-    where: { deletedAt: null },
+    where,
     include: {
       waliKelas: true,
       _count: { select: { siswa: { where: { deletedAt: null } }, penugasan: true } },
@@ -17,9 +25,14 @@ kelasRouter.get("/", authMiddleware, async (_req, res) => {
   ok(res, list);
 });
 
-kelasRouter.get("/:id", authMiddleware, async (req, res) => {
+kelasRouter.get("/:id", authMiddleware, async (req: any, res) => {
+  const id = String(req.params.id);
+  if (req.user.role === "GURU") {
+    const allowed = await guruCanAccessKelas(req.user, id);
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke kelas ini");
+  }
   const k = await prisma.kelas.findUnique({
-    where: { id: String(req.params.id) },
+    where: { id },
     include: { waliKelas: true, siswa: { where: { deletedAt: null } } },
   });
   if (!k) return fail(res, 404, "NOT_FOUND", "Kelas tidak ditemukan");

@@ -2,7 +2,8 @@ import { createRouter, ok, fail, sendError } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
-import { guruForUser, guruClassScope, guruCanAccessSiswa } from "../middleware/scope";
+import { guruForUser, guruClassScope, guruCanAccessSiswa, resolveGuruIdForAdmin } from "../middleware/scope";
+import { getActiveSemester } from "../services/academic.service";
 
 export const catatanRouter = createRouter();
 
@@ -13,7 +14,9 @@ catatanRouter.get("/kategori", authMiddleware, (_req, res) => {
 catatanRouter.get("/", authMiddleware, async (req: any, res) => {
   const where: any = {};
   const siswaId = req.query.siswaId ? String(req.query.siswaId) : undefined;
+  const semesterId = req.query.semesterId ? String(req.query.semesterId) : undefined;
   if (req.query.aspek) where.aspek = req.query.aspek as any;
+  if (semesterId) where.semesterId = semesterId;
 
   if (req.user.role === "GURU") {
     if (siswaId) {
@@ -35,15 +38,20 @@ catatanRouter.get("/", authMiddleware, async (req: any, res) => {
 });
 
 catatanRouter.post("/", authMiddleware, requireRole("GURU", "ADMIN"), async (req: any, res) => {
-  const { siswaId, aspek, isi, tanggal } = req.body || {};
+  const { siswaId, semesterId, aspek, isi, tanggal, visibleToParent } = req.body || {};
   let guruId: string;
   if (req.user.role === "GURU") {
     const g = await guruForUser(req.user.id);
     if (!g) return fail(res, 403, "FORBIDDEN", "Profil guru tidak ditemukan");
+    const allowed = await guruCanAccessSiswa(req.user, String(siswaId));
+    if (!allowed) return fail(res, 403, "FORBIDDEN", "Anda tidak memiliki akses ke siswa ini");
     guruId = g.id;
   } else {
-    guruId = String(req.body.guruId || req.user.id);
+    const resolvedGuruId = await resolveGuruIdForAdmin(req.body.guruId, String(siswaId));
+    if (!resolvedGuruId) return fail(res, 400, "VALIDATION_ERROR", "guruId guru yang valid wajib disertakan");
+    guruId = resolvedGuruId;
   }
+  const activeSem = !semesterId ? await getActiveSemester().catch(() => null) : null;
   try {
     ok(
       res,
@@ -51,9 +59,11 @@ catatanRouter.post("/", authMiddleware, requireRole("GURU", "ADMIN"), async (req
         data: {
           siswaId: String(siswaId),
           guruId,
+          semesterId: semesterId ? String(semesterId) : activeSem?.id,
           aspek,
           isi,
           tanggal: new Date(tanggal),
+          visibleToParent: Boolean(visibleToParent),
         },
       }),
       "Created"
@@ -63,17 +73,29 @@ catatanRouter.post("/", authMiddleware, requireRole("GURU", "ADMIN"), async (req
   }
 });
 
-catatanRouter.put("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (req, res) => {
-  const { aspek, isi, tanggal } = req.body || {};
+catatanRouter.put("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (req: any, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.catatanPerkembangan.findUnique({ where: { id } });
+  if (!existing) return fail(res, 404, "NOT_FOUND", "Catatan tidak ditemukan");
+
+  if (req.user.role === "GURU") {
+    const g = await guruForUser(req.user.id);
+    if (!g || existing.guruId !== g.id) {
+      return fail(res, 403, "FORBIDDEN", "Anda tidak berhak mengubah catatan ini");
+    }
+  }
+
+  const { aspek, isi, tanggal, visibleToParent } = req.body || {};
   try {
     ok(
       res,
       await prisma.catatanPerkembangan.update({
-        where: { id: String(req.params.id) },
+        where: { id },
         data: {
           aspek,
           isi,
           tanggal: tanggal ? new Date(tanggal) : undefined,
+          ...(typeof visibleToParent === "boolean" ? { visibleToParent } : {}),
         },
       })
     );
@@ -82,9 +104,20 @@ catatanRouter.put("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (r
   }
 });
 
-catatanRouter.delete("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (req, res) => {
+catatanRouter.delete("/:id", authMiddleware, requireRole("GURU", "ADMIN"), async (req: any, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.catatanPerkembangan.findUnique({ where: { id } });
+  if (!existing) return fail(res, 404, "NOT_FOUND", "Catatan tidak ditemukan");
+
+  if (req.user.role === "GURU") {
+    const g = await guruForUser(req.user.id);
+    if (!g || existing.guruId !== g.id) {
+      return fail(res, 403, "FORBIDDEN", "Anda tidak berhak menghapus catatan ini");
+    }
+  }
+
   try {
-    await prisma.catatanPerkembangan.delete({ where: { id: String(req.params.id) } });
+    await prisma.catatanPerkembangan.delete({ where: { id } });
     ok(res, null);
   } catch (err) {
     sendError(res, err);

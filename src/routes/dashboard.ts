@@ -2,28 +2,68 @@ import { createRouter, ok, fail } from "../lib/response";
 import { prisma } from "../config/prisma";
 import { authMiddleware } from "../middleware/auth";
 import { requireRole } from "../middleware/roles";
-import { guruForUser, guruClassScope, guruCanAccessKelas } from "../middleware/scope";
+import { guruClassScope } from "../middleware/scope";
 
 export const dashboardRouter = createRouter();
 
 dashboardRouter.get("/admin", authMiddleware, requireRole("ADMIN", "KEPSEK"), async (_req, res) => {
-  const [siswa, guru, kelas, prestasi, pending] = await Promise.all([
+  const [siswa, guru, kelas, prestasi, pending, totalHalaqah, totalSetoran, totalAyatHafal] = await Promise.all([
     prisma.siswa.count({ where: { deletedAt: null } }),
     prisma.guru.count({ where: { deletedAt: null } }),
     prisma.kelas.count({ where: { deletedAt: null } }),
     prisma.prestasi.count(),
     prisma.prestasi.count({ where: { statusVerifikasi: "PENDING" } }),
+    prisma.halaqah?.count ? prisma.halaqah.count({ where: { deletedAt: null } }).catch(() => 0) : Promise.resolve(0),
+    prisma.setoranTahfidz?.count ? prisma.setoranTahfidz.count().catch(() => 0) : Promise.resolve(0),
+    prisma.progresAyatHafalan?.count ? prisma.progresAyatHafalan.count().catch(() => 0) : Promise.resolve(0),
   ]);
-  ok(res, { siswa, guru, kelas, prestasi, prestasiPending: pending });
+  ok(res, {
+    siswa,
+    guru,
+    kelas,
+    prestasi,
+    prestasiPending: pending,
+    tahfidz: { totalHalaqah, totalSetoran, totalAyatHafal },
+  });
 });
 
 dashboardRouter.get("/guru", authMiddleware, requireRole("GURU"), async (req: any, res) => {
-  const g = await guruForUser(req.user.id);
-  if (!g) return ok(res, { kelasDiampu: 0, mapel: 0, siswa: 0 });
-  const pens = await prisma.penugasanGuru.findMany({ where: { guruId: g.id } });
-  const kelasIds = [...new Set(pens.map((p) => p.kelasId).filter((id): id is string => id !== null))];
-  const siswaCount = await prisma.siswa.count({ where: { kelasId: { in: kelasIds }, deletedAt: null } });
-  ok(res, { kelasDiampu: kelasIds.length, mapel: pens.length, siswa: siswaCount });
+  const scope = await guruClassScope(req.user.id);
+  if (!scope) return ok(res, { kelasDiampu: 0, mapel: 0, siswa: 0, tahfidz: { totalHalaqah: 0, totalSetoran: 0 } });
+
+  const pens = await prisma.penugasanGuru.findMany({
+    where: { guruId: scope.guruId },
+    select: { mataPelajaranId: true },
+  });
+  const distinctMapel = new Set(pens.map((p) => p.mataPelajaranId));
+
+  const [halaqahCount, setoranCount] = await Promise.all([
+    prisma.halaqah?.count ? prisma.halaqah.count({ where: { muhafizId: scope.guruId, deletedAt: null } }).catch(() => 0) : Promise.resolve(0),
+    prisma.setoranTahfidz?.count ? prisma.setoranTahfidz.count({ where: { guruId: scope.guruId } }).catch(() => 0) : Promise.resolve(0),
+  ]);
+
+  if (scope.kelasIds === "all") {
+    const [kelasDiampu, siswaCount] = await Promise.all([
+      prisma.kelas.count({ where: { deletedAt: null } }),
+      prisma.siswa.count({ where: { deletedAt: null } }),
+    ]);
+    return ok(res, {
+      kelasDiampu,
+      mapel: distinctMapel.size,
+      siswa: siswaCount,
+      tahfidz: { totalHalaqah: halaqahCount, totalSetoran: setoranCount },
+    });
+  }
+
+  const siswaCount = scope.kelasIds.length
+    ? await prisma.siswa.count({ where: { kelasId: { in: scope.kelasIds }, deletedAt: null } })
+    : 0;
+  ok(res, {
+    kelasDiampu: scope.kelasIds.length,
+    mapel: distinctMapel.size,
+    siswa: siswaCount,
+    tahfidz: { totalHalaqah: halaqahCount, totalSetoran: setoranCount },
+  });
 });
 
 dashboardRouter.get("/statistik", authMiddleware, async (req: any, res) => {

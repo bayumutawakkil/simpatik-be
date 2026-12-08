@@ -27,4 +27,6 @@ export const env = {
   SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || "",
   SUPABASE_STORAGE_BUCKET: process.env.SUPABASE_STORAGE_BUCKET || "simpatik-uploads",
   TAHFIDZ_HARI_TANPA_SETORAN: Number(process.env.TAHFIDZ_HARI_TANPA_SETORAN || 7),
+  NOTIF_EXTERNAL_ENABLED: process.env.NOTIF_EXTERNAL_ENABLED === "true",
+  NOTIF_WEBHOOK_URL: process.env.NOTIF_WEBHOOK_URL || "",
 };

@@ -1,5 +1,17 @@
-import { PrismaClient, RolePengguna, JenisKelamin, JenisNilai, StatusKehadiran, TingkatPrestasi, StatusVerifikasi } from "@prisma/client";
+import {
+  PrismaClient,
+  RolePengguna,
+  JenisKelamin,
+  TingkatPrestasi,
+  StatusVerifikasi,
+  NamaSemester,
+  HubunganWali,
+  JenisSetoran,
+  StatusSetoran,
+} from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { JUZ_30, SURAH_114 } from "../src/data/quranReference";
+import { expandAyatRange } from "../src/services/tahfidz.service";
 
 const prisma = new PrismaClient();
 
@@ -17,11 +29,17 @@ async function main() {
     update: {},
     create: { kunci: "NILAI_DROP_THRESHOLD", nilai: "10", keterangan: "Ambang batas penurunan nilai rata-rata poin" },
   });
+  await prisma.pengaturanSistem.upsert({
+    where: { kunci: "TAHFIDZ_MUHAFIZ_KELOLA_ANGGOTA" },
+    update: {},
+    create: { kunci: "TAHFIDZ_MUHAFIZ_KELOLA_ANGGOTA", nilai: "false", keterangan: "Apakah muhafiz boleh mengelola anggota halaqahnya sendiri" },
+  });
 
   // 2. Users
-  const pwAdmin = await bcrypt.hash("admin123", 10);
-  const pwGuru = await bcrypt.hash("password123", 10);
-  const pwKepsek = await bcrypt.hash("password123", 10);
+  const pwAdmin = await bcrypt.hash("AdminSimpatik2026!", 10);
+  const pwGuru = await bcrypt.hash("GuruSimpatik2026!", 10);
+  const pwKepsek = await bcrypt.hash("KepsekSimpatik2026!", 10);
+  const pwOrtu = await bcrypt.hash("OrtuSimpatik2026!", 10);
 
   const adminTest = await prisma.user.upsert({
     where: { email: "admin@simpatik.test" },
@@ -51,6 +69,19 @@ async function main() {
     where: { email: "siti.rahmawati@simpatik.test" },
     update: { passwordHash: pwGuru, isActive: true },
     create: { name: "Siti Rahmawati, S.Si.", email: "siti.rahmawati@simpatik.test", passwordHash: pwGuru, role: RolePengguna.GURU, isActive: true },
+  });
+
+  const ortuAulia = await prisma.user.upsert({
+    where: { email: "ortu.aulia@simpatik.test" },
+    update: { passwordHash: pwOrtu, isActive: true },
+    create: {
+      name: "Bapak Rahmat (Wali Aulia & Fikri)",
+      email: "ortu.aulia@simpatik.test",
+      passwordHash: pwOrtu,
+      role: RolePengguna.ORANG_TUA,
+      isActive: true,
+      mustChangePassword: false,
+    },
   });
 
   // 3. Guru Profil
@@ -162,14 +193,124 @@ async function main() {
     siswaList.push(record);
   }
 
-  // 8. Prestasi Awal
+  // 8. Tahun Ajaran & Semester Aktif
+  const ta2026 = await prisma.tahunAjaran.upsert({
+    where: { nama: "2026/2027" },
+    update: {},
+    create: {
+      nama: "2026/2027",
+      tanggalMulai: new Date("2026-07-13"),
+      tanggalSelesai: new Date("2027-06-18"),
+    },
+  });
+
+  const existingAktif = await prisma.semester.findFirst({ where: { isAktif: true } });
+  const semGanjil = await prisma.semester.upsert({
+    where: { tahunAjaranId_nama: { tahunAjaranId: ta2026.id, nama: NamaSemester.GANJIL } },
+    update: {},
+    create: {
+      tahunAjaranId: ta2026.id,
+      nama: NamaSemester.GANJIL,
+      isAktif: !existingAktif,
+    },
+  });
+
+  // 9. Hubungkan Akun Orang Tua ke 2 Anak (Aulia & Fikri)
+  for (let i = 0; i < Math.min(2, siswaList.length); i++) {
+    await prisma.waliSiswa.upsert({
+      where: { userId_siswaId: { userId: ortuAulia.id, siswaId: siswaList[i].id } },
+      update: {},
+      create: {
+        userId: ortuAulia.id,
+        siswaId: siswaList[i].id,
+        hubungan: HubunganWali.AYAH,
+        isPrimary: i === 0,
+      },
+    });
+  }
+
+  // 10. Referensi Al-Qur'an (114 Surah & 30 Juz)
+  for (const s of SURAH_114) {
+    await prisma.surah.upsert({
+      where: { id: s.id },
+      update: { nama: s.nama, jumlahAyat: s.jumlahAyat },
+      create: { id: s.id, nama: s.nama, jumlahAyat: s.jumlahAyat },
+    });
+  }
+  for (const j of JUZ_30) {
+    await prisma.juzBatas.upsert({
+      where: { juz: j.juz },
+      update: { surahId: j.surahId, ayat: j.ayat },
+      create: { juz: j.juz, surahId: j.surahId, ayat: j.ayat },
+    });
+  }
+
+  // 11. Halaqah & Contoh Setoran Tahfidz
+  let halaqahAlFatihah = await prisma.halaqah.findFirst({
+    where: { nama: "Halaqah Al-Fatihah", semesterId: semGanjil.id },
+  });
+  if (!halaqahAlFatihah) {
+    halaqahAlFatihah = await prisma.halaqah.create({
+      data: {
+        nama: "Halaqah Al-Fatihah",
+        muhafizId: profilBambang.id,
+        semesterId: semGanjil.id,
+      },
+    });
+  }
+  for (const s of siswaList.slice(0, 3)) {
+    await prisma.halaqahAnggota.upsert({
+      where: { halaqahId_siswaId: { halaqahId: halaqahAlFatihah.id, siswaId: s.id } },
+      update: {},
+      create: { halaqahId: halaqahAlFatihah.id, siswaId: s.id },
+    });
+  }
+
   const sAulia = siswaList[0];
   if (sAulia) {
+    const existingSetoran = await prisma.setoranTahfidz.findFirst({
+      where: { siswaId: sAulia.id, surahMulaiId: 78, ayatMulai: 1, surahSelesaiId: 78, ayatSelesai: 40 },
+    });
+    if (!existingSetoran) {
+      await prisma.setoranTahfidz.create({
+        data: {
+          siswaId: sAulia.id,
+          guruId: profilBambang.id,
+          semesterId: semGanjil.id,
+          halaqahId: halaqahAlFatihah.id,
+          tanggal: new Date("2026-10-15"),
+          jenis: JenisSetoran.ZIYADAH,
+          surahMulaiId: 78,
+          ayatMulai: 1,
+          surahSelesaiId: 78,
+          ayatSelesai: 40,
+          jumlahAyat: 40,
+          nilaiTajwid: 88,
+          nilaiMakhraj: 90,
+          nilaiKelancaran: 92,
+          nilaiAkhir: 90.2,
+          status: StatusSetoran.LANCAR,
+          catatan: "Bacaan lancar, makhraj jelas.",
+        },
+      });
+      const ayatItems = expandAyatRange(SURAH_114, 78, 1, 78, 40);
+      await prisma.progresAyatHafalan.createMany({
+        data: ayatItems.map((it) => ({
+          siswaId: sAulia.id,
+          surahId: it.surahId,
+          ayat: it.ayat,
+          pertamaLancarAt: new Date("2026-10-15"),
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     const existing = await prisma.prestasi.findFirst({ where: { siswaId: sAulia.id, judul: "Juara 1 Tahfiz Al-Qur'an" } });
     if (!existing) {
       await prisma.prestasi.create({
         data: {
           siswaId: sAulia.id,
+          semesterId: semGanjil.id,
           judul: "Juara 1 Tahfiz Al-Qur'an",
           bidang: "KEAGAMAAN",
           tingkat: TingkatPrestasi.KABUPATEN,

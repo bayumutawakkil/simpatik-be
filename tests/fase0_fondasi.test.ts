@@ -8,8 +8,8 @@ import fs from "fs";
 import path from "path";
 
 // Mock prisma modular untuk pengujian isolasi guru dan mitigasi N+1
-jest.mock("../src/config/prisma", () => ({
-  prisma: {
+jest.mock("../src/config/prisma", () => {
+  const mockPrisma: any = {
     user: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
@@ -22,6 +22,7 @@ jest.mock("../src/config/prisma", () => ({
       findMany: jest.fn(),
       findUnique: jest.fn(),
       create: jest.fn(),
+      count: jest.fn(),
     },
     siswa: {
       findMany: jest.fn(),
@@ -31,6 +32,7 @@ jest.mock("../src/config/prisma", () => ({
     kelas: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
+      count: jest.fn(),
     },
     penugasanGuru: {
       findMany: jest.fn(),
@@ -39,15 +41,22 @@ jest.mock("../src/config/prisma", () => ({
     nilai: {
       findMany: jest.fn(),
       groupBy: jest.fn(),
+      create: jest.fn(),
     },
     kehadiran: {
       findMany: jest.fn(),
+      findUnique: jest.fn(),
       groupBy: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
     },
     prestasi: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       count: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
     },
     buktiPrestasi: {
       findUnique: jest.fn(),
@@ -56,15 +65,22 @@ jest.mock("../src/config/prisma", () => ({
     catatanPerkembangan: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
     },
     mataPelajaran: {
       findMany: jest.fn(),
     },
     $disconnect: jest.fn(),
-  },
-}));
+  };
+  mockPrisma.$transaction = jest.fn(async (cb: any) => cb(mockPrisma));
+  return { prisma: mockPrisma };
+});
 
 describe("Fase 0 — Fondasi & Isolasi Otorisasi Guru", () => {
+  const adminUserId = "admin-user-id";
+  const kepsekUserId = "kepsek-user-id";
   const guruAUserId = "guru-a-user-id";
   const guruBUserId = "guru-b-user-id";
   const guruAId = "guru-a-id";
@@ -76,14 +92,18 @@ describe("Fase 0 — Fondasi & Isolasi Otorisasi Guru", () => {
   const siswaAId = "siswa-a-id";
   const siswaBId = "siswa-b-id";
 
-  const tokenGuruA = jwt.sign({ userId: guruAUserId, role: "GURU" }, env.JWT_SECRET, { expiresIn: "1h" });
-  const tokenGuruB = jwt.sign({ userId: guruBUserId, role: "GURU" }, env.JWT_SECRET, { expiresIn: "1h" });
+  const tokenAdmin = jwt.sign({ userId: adminUserId, role: "ADMIN" }, env.JWT_SECRET, { algorithm: "HS256", expiresIn: "1h" });
+  const tokenKepsek = jwt.sign({ userId: kepsekUserId, role: "KEPSEK" }, env.JWT_SECRET, { algorithm: "HS256", expiresIn: "1h" });
+  const tokenGuruA = jwt.sign({ userId: guruAUserId, role: "GURU" }, env.JWT_SECRET, { algorithm: "HS256", expiresIn: "1h" });
+  const tokenGuruB = jwt.sign({ userId: guruBUserId, role: "GURU" }, env.JWT_SECRET, { algorithm: "HS256", expiresIn: "1h" });
 
   beforeEach(() => {
     jest.clearAllMocks();
 
     // Default mock user
     (prisma.user.findUnique as jest.Mock).mockImplementation(({ where }) => {
+      if (where.id === adminUserId) return Promise.resolve({ id: adminUserId, role: "ADMIN", isActive: true });
+      if (where.id === kepsekUserId) return Promise.resolve({ id: kepsekUserId, role: "KEPSEK", isActive: true });
       if (where.id === guruAUserId) return Promise.resolve({ id: guruAUserId, role: "GURU", isActive: true });
       if (where.id === guruBUserId) return Promise.resolve({ id: guruBUserId, role: "GURU", isActive: true });
       return Promise.resolve(null);
@@ -93,12 +113,15 @@ describe("Fase 0 — Fondasi & Isolasi Otorisasi Guru", () => {
     (prisma.guru.findUnique as jest.Mock).mockImplementation(({ where, select }) => {
       const isGuruA = where.userId === guruAUserId || where.id === guruAId;
       const isGuruB = where.userId === guruBUserId || where.id === guruBId;
+      const someWaliId = where.kelasWali?.some?.id;
       if (isGuruA) {
+        if (someWaliId && someWaliId !== kelasAId) return Promise.resolve(null);
         const waliFilter = select?.kelasWali?.where?.id;
         const kelasWali = waliFilter && waliFilter !== kelasAId ? [] : [{ id: kelasAId }];
         return Promise.resolve({ id: guruAId, userId: guruAUserId, kelasWali });
       }
       if (isGuruB) {
+        if (someWaliId && someWaliId !== kelasBId) return Promise.resolve(null);
         const waliFilter = select?.kelasWali?.where?.id;
         const kelasWali = waliFilter && waliFilter !== kelasBId ? [] : [{ id: kelasBId }];
         return Promise.resolve({ id: guruBId, userId: guruBUserId, kelasWali });
@@ -360,6 +383,169 @@ describe("Fase 0 — Fondasi & Isolasi Otorisasi Guru", () => {
     it("Mencegah path traversal saat mengambil berkas", async () => {
       await expect(storageService.get("../../../etc/passwd")).rejects.toThrow();
       await expect(storageService.get("..\\..\\windows\\win.ini")).rejects.toThrow();
+    });
+  });
+
+  describe("0.1–0.2 Penutupan Celah Auth, Kebocoran Data, IDOR Tulis, & Whitelist KEPSEK", () => {
+    it("GET /api/guru/:id tidak membocorkan passwordHash user", async () => {
+      (prisma.guru.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: guruAId,
+        nama: "Guru A",
+        nip: "123",
+        deletedAt: null,
+        penugasan: [],
+        user: { id: guruAUserId, name: "Guru A", email: "gurua@simpatik.test", role: "GURU", isActive: true },
+      });
+
+      const res = await request(app)
+        .get(`/api/guru/${guruAId}`)
+        .set("Authorization", `Bearer ${tokenAdmin}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.user.passwordHash).toBeUndefined();
+      expect(prisma.guru.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            user: expect.objectContaining({ select: expect.not.objectContaining({ passwordHash: true }) }),
+          }),
+        })
+      );
+    });
+
+    it("Menolak password lemah pada POST /api/users, reset-password, dan POST /api/guru", async () => {
+      const r1 = await request(app)
+        .post("/api/users")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ name: "User Baru", email: "baru@simpatik.test", password: "password123", role: "GURU" });
+      expect(r1.status).toBe(400);
+
+      const r2 = await request(app)
+        .post(`/api/users/${guruAUserId}/reset-password`)
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({});
+      expect(r2.status).toBe(400);
+
+      const r3 = await request(app)
+        .post("/api/guru")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ nip: "199001", nama: "Guru Baru", email: "gurubaru@simpatik.test", password: "123" });
+      expect(r3.status).toBe(400);
+    });
+
+    it("Guru A ditolak mengakses detail kelas B via GET /api/kelas/:id (403)", async () => {
+      const res = await request(app)
+        .get(`/api/kelas/${kelasBId}`)
+        .set("Authorization", `Bearer ${tokenGuruA}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /api/dashboard/guru menghitung kelas wali via guruClassScope", async () => {
+      (prisma.penugasanGuru.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.kelas.findMany as jest.Mock).mockResolvedValueOnce([{ id: kelasAId }]);
+      (prisma.penugasanGuru.findMany as jest.Mock).mockResolvedValueOnce([{ mataPelajaranId: "m1" }]);
+      (prisma.siswa.count as jest.Mock).mockResolvedValueOnce(15);
+
+      const res = await request(app)
+        .get("/api/dashboard/guru")
+        .set("Authorization", `Bearer ${tokenGuruA}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ kelasDiampu: 1, mapel: 1, siswa: 15 });
+    });
+
+    it("IDOR Tulis Guru: ditolak 403 saat menulis kehadiran, prestasi, dan catatan untuk siswa kelas lain", async () => {
+      const rBatch = await request(app)
+        .post("/api/kehadiran/batch")
+        .set("Authorization", `Bearer ${tokenGuruA}`)
+        .send({
+          items: [{ siswaId: siswaBId, mataPelajaranId: "m1", tanggal: "2026-12-08", status: "HADIR" }],
+        });
+      expect(rBatch.status).toBe(403);
+
+      (prisma.kehadiran.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: "k-1",
+        siswaId: siswaBId,
+        guruId: guruBId,
+      });
+      const rPutKehadiran = await request(app)
+        .put("/api/kehadiran/k-1")
+        .set("Authorization", `Bearer ${tokenGuruA}`)
+        .send({ status: "SAKIT" });
+      expect(rPutKehadiran.status).toBe(403);
+
+      const rPostPrestasi = await request(app)
+        .post("/api/prestasi")
+        .set("Authorization", `Bearer ${tokenGuruA}`)
+        .send({
+          siswaId: siswaBId,
+          judul: "Lomba",
+          bidang: "SAINS",
+          tingkat: "KABUPATEN",
+          tanggalPerolehan: "2026-12-08",
+        });
+      expect(rPostPrestasi.status).toBe(403);
+
+      (prisma.buktiPrestasi.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: "b-1",
+        prestasiId: "p-lain",
+        storagePath: "a.pdf",
+        prestasi: { siswaId: siswaAId },
+      });
+      const rCrossBukti = await request(app)
+        .get("/api/prestasi/p-1/bukti/b-1")
+        .set("Authorization", `Bearer ${tokenGuruA}`);
+      expect(rCrossBukti.status).toBe(404);
+
+      const rPostCatatan = await request(app)
+        .post("/api/catatan-perkembangan")
+        .set("Authorization", `Bearer ${tokenGuruA}`)
+        .send({ siswaId: siswaBId, aspek: "AKADEMIK", isi: "Catatan", tanggal: "2026-12-08" });
+      expect(rPostCatatan.status).toBe(403);
+
+      (prisma.catatanPerkembangan.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: "c-1",
+        siswaId: siswaBId,
+        guruId: guruBId,
+      });
+      const rDelCatatan = await request(app)
+        .delete("/api/catatan-perkembangan/c-1")
+        .set("Authorization", `Bearer ${tokenGuruA}`);
+      expect(rDelCatatan.status).toBe(403);
+    });
+
+    it("KEPSEK diizinkan GET dashboard/monitoring/kelas/mapel dan ditolak menulis (403)", async () => {
+      (prisma.siswa.count as jest.Mock).mockResolvedValue(10);
+      (prisma.guru.count as jest.Mock).mockResolvedValue(5);
+      (prisma.kelas.count as jest.Mock).mockResolvedValue(3);
+      (prisma.prestasi.count as jest.Mock).mockResolvedValue(2);
+
+      const rDash = await request(app)
+        .get("/api/dashboard/admin")
+        .set("Authorization", `Bearer ${tokenKepsek}`);
+      expect(rDash.status).toBe(200);
+
+      (prisma.siswa.findMany as jest.Mock).mockResolvedValue([]);
+      const rMon = await request(app)
+        .get("/api/monitoring/indikator")
+        .set("Authorization", `Bearer ${tokenKepsek}`);
+      expect(rMon.status).toBe(200);
+
+      (prisma.kelas.findMany as jest.Mock).mockResolvedValue([]);
+      const rKelas = await request(app)
+        .get("/api/kelas")
+        .set("Authorization", `Bearer ${tokenKepsek}`);
+      expect(rKelas.status).toBe(200);
+
+      const rLogout = await request(app)
+        .post("/api/auth/logout")
+        .set("Authorization", `Bearer ${tokenKepsek}`);
+      expect(rLogout.status).toBe(200);
+
+      const rWrite = await request(app)
+        .post("/api/siswa")
+        .set("Authorization", `Bearer ${tokenKepsek}`)
+        .send({ nis: "999", nama: "Test" });
+      expect(rWrite.status).toBe(403);
     });
   });
 });
